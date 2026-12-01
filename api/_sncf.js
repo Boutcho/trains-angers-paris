@@ -70,9 +70,17 @@ async function getTrainsDebug(dir, key) {
     apiError = data.error || null;
     const journeys = data.journeys || [];
     journeysCount = journeys.length;
-    sections = journeys.slice(0, 4).map(j => {
-      const s = (j.sections || []).find(x => x.type === "public_transport");
-      return { displayInfo: s ? (s.display_informations || {}) : null };
+    sections = journeys.map(j => {
+      const pts = (j.sections || []).filter(x => x.type === "public_transport");
+      const info = pts[0] ? (pts[0].display_informations || {}) : {};
+      return {
+        nbPT: pts.length,
+        no: info.trip_short_name || info.headsign || null,
+        company: info.company || null,
+        network: info.network || null,
+        name: info.name || null,
+        commercial: info.commercial_mode || null,
+      };
     });
   } catch (e) { apiError = e.message; }
   return { resolvedFrom: from, resolvedTo: to, placesAngers, placesParis, journeysStatus, journeysCount, apiError, sections };
