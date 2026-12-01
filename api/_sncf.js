@@ -11,10 +11,42 @@
 //  villes. Fini les trains parasites vers Bordeaux ou Rennes.
 // ============================================================
 
-const GARES = {
-  angers: "stop_area:SNCF:87484006",  // Angers-Saint-Laud
-  paris:  "stop_area:SNCF:87391003",  // Paris-Montparnasse
+// Les gares étaient autrefois codées en dur par leur identifiant. Mais la SNCF
+// change parfois les identifiants de son référentiel (migration NeTEx/SIRI du
+// 24/11/2026 : les anciens codes ont cessé d'être reconnus -> erreurs 404).
+// Pour ne plus dépendre d'un code figé, on RÉSOUT l'identifiant de chaque gare
+// par son nom, via l'endpoint "places" de la SNCF, et on met le résultat en
+// cache. Les anciens codes restent en dernier recours si la recherche échoue.
+const GARE_REQUETE = {
+  angers: "Angers Saint-Laud",
+  paris:  "Paris Montparnasse",
 };
+const GARE_FALLBACK = {
+  angers: "stop_area:SNCF:87484006",  // ancien code Angers-Saint-Laud
+  paris:  "stop_area:SNCF:87391003",  // ancien code Paris-Montparnasse
+};
+const gareCache = {};  // "angers"/"paris" -> stop_area id résolu (cache "chaud")
+
+function authHeader(key) {
+  return "Basic " + Buffer.from(key + ":").toString("base64");
+}
+
+// Résout l'identifiant stop_area d'une gare ("angers" ou "paris") par son nom.
+async function resoudreGare(cleGare, key) {
+  if (gareCache[cleGare]) return gareCache[cleGare];
+  const q = GARE_REQUETE[cleGare];
+  const url = `https://api.sncf.com/v1/coverage/sncf/places`
+            + `?q=${encodeURIComponent(q)}&type%5B%5D=stop_area&count=5`;
+  try {
+    const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const sa = (data.places || []).find(p => p && p.embedded_type === "stop_area" && p.id);
+      if (sa) { gareCache[cleGare] = sa.id; return sa.id; }
+    }
+  } catch (_) { /* on bascule sur le repli ci-dessous */ }
+  return GARE_FALLBACK[cleGare];
+}
 
 // Transforme une date SNCF "20260708T173000" en objet Date.
 function parseSncfDate(s) {
@@ -33,8 +65,8 @@ function parseSncfDate(s) {
 //   sinceMidnight : si true, part de minuit du jour courant pour
 //                   inclure les trains DÉJÀ PARTIS (rattrapage de saisie).
 async function getTrains(dir, key, opts = {}) {
-  const from = dir === "paris-angers" ? GARES.paris : GARES.angers;
-  const to   = dir === "paris-angers" ? GARES.angers : GARES.paris;
+  const from = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
+  const to   = await resoudreGare(dir === "paris-angers" ? "angers" : "paris", key);
 
   const count = opts.count || 20;
   // On sur-échantillonne : comme on ne gardera que les TGV INOUI, on demande
@@ -250,4 +282,4 @@ function nettoyer(txt) {
   return t;
 }
 
-module.exports = { getTrains, parseSncfDate, GARES };
+module.exports = { getTrains, parseSncfDate };
