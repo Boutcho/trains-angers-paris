@@ -31,21 +31,52 @@ function authHeader(key) {
   return "Basic " + Buffer.from(key + ":").toString("base64");
 }
 
+// Cherche des gares (stop_area) par nom dans le référentiel SNCF.
+async function chercherPlaces(q, key) {
+  const url = `https://api.sncf.com/v1/coverage/sncf/places`
+            + `?q=${encodeURIComponent(q)}&type%5B%5D=stop_area&count=5`;
+  const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
+  const data = await res.json().catch(() => ({}));
+  const candidats = (data.places || [])
+    .filter(p => p && p.embedded_type === "stop_area" && p.id)
+    .map(p => ({ id: p.id, name: p.name, quality: p.quality }));
+  return { status: res.status, candidats };
+}
+
 // Résout l'identifiant stop_area d'une gare ("angers" ou "paris") par son nom.
 async function resoudreGare(cleGare, key) {
   if (gareCache[cleGare]) return gareCache[cleGare];
-  const q = GARE_REQUETE[cleGare];
-  const url = `https://api.sncf.com/v1/coverage/sncf/places`
-            + `?q=${encodeURIComponent(q)}&type%5B%5D=stop_area&count=5`;
   try {
-    const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      const sa = (data.places || []).find(p => p && p.embedded_type === "stop_area" && p.id);
-      if (sa) { gareCache[cleGare] = sa.id; return sa.id; }
-    }
+    const { candidats } = await chercherPlaces(GARE_REQUETE[cleGare], key);
+    if (candidats.length) { gareCache[cleGare] = candidats[0].id; return candidats[0].id; }
   } catch (_) { /* on bascule sur le repli ci-dessous */ }
   return GARE_FALLBACK[cleGare];
+}
+
+// DIAGNOSTIC (via /api/departures?debug=1) : montre les gares résolues et les
+// trajets BRUTS (sans filtre), pour comprendre un éventuel "0 train".
+async function getTrainsDebug(dir, key) {
+  const placesAngers = await chercherPlaces("Angers Saint-Laud", key).catch(e => ({ error: e.message }));
+  const placesParis  = await chercherPlaces("Paris Montparnasse", key).catch(e => ({ error: e.message }));
+  const from = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
+  const to   = await resoudreGare(dir === "paris-angers" ? "angers" : "paris", key);
+  const url = `https://api.sncf.com/v1/coverage/sncf/journeys`
+            + `?from=${from}&to=${to}&datetime_represents=departure&count=30&data_freshness=realtime`;
+  let journeysStatus = null, journeysCount = 0, apiError = null, sections = [];
+  try {
+    const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
+    journeysStatus = res.status;
+    const data = await res.json().catch(() => ({}));
+    apiError = data.error || null;
+    const journeys = data.journeys || [];
+    journeysCount = journeys.length;
+    sections = journeys.slice(0, 8).map(j => {
+      const s = (j.sections || []).find(x => x.type === "public_transport");
+      const info = s ? (s.display_informations || {}) : {};
+      return { trainNo: info.headsign || info.trip_short_name || null, commercial: info.commercial_mode || null, physical: info.physical_mode || null };
+    });
+  } catch (e) { apiError = e.message; }
+  return { resolvedFrom: from, resolvedTo: to, placesAngers, placesParis, journeysStatus, journeysCount, apiError, sections };
 }
 
 // Transforme une date SNCF "20260708T173000" en objet Date.
@@ -282,4 +313,4 @@ function nettoyer(txt) {
   return t;
 }
 
-module.exports = { getTrains, parseSncfDate };
+module.exports = { getTrains, parseSncfDate, getTrainsDebug };
