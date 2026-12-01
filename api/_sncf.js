@@ -53,39 +53,6 @@ async function resoudreGare(cleGare, key) {
   return GARE_FALLBACK[cleGare];
 }
 
-// DIAGNOSTIC (via /api/departures?debug=1) : montre les gares résolues et les
-// trajets BRUTS (sans filtre), pour comprendre un éventuel "0 train".
-async function getTrainsDebug(dir, key) {
-  const placesAngers = await chercherPlaces("Angers Saint-Laud", key).catch(e => ({ error: e.message }));
-  const placesParis  = await chercherPlaces("Paris Montparnasse", key).catch(e => ({ error: e.message }));
-  const from = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
-  const to   = await resoudreGare(dir === "paris-angers" ? "angers" : "paris", key);
-  const url = `https://api.sncf.com/v1/coverage/sncf/journeys`
-            + `?from=${from}&to=${to}&datetime_represents=departure&count=30&data_freshness=realtime`;
-  let journeysStatus = null, journeysCount = 0, apiError = null, sections = [];
-  try {
-    const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
-    journeysStatus = res.status;
-    const data = await res.json().catch(() => ({}));
-    apiError = data.error || null;
-    const journeys = data.journeys || [];
-    journeysCount = journeys.length;
-    sections = journeys.map(j => {
-      const pts = (j.sections || []).filter(x => x.type === "public_transport");
-      const info = pts[0] ? (pts[0].display_informations || {}) : {};
-      return {
-        nbPT: pts.length,
-        no: info.trip_short_name || info.headsign || null,
-        company: info.company || null,
-        network: info.network || null,
-        name: info.name || null,
-        commercial: info.commercial_mode || null,
-      };
-    });
-  } catch (e) { apiError = e.message; }
-  return { resolvedFrom: from, resolvedTo: to, placesAngers, placesParis, journeysStatus, journeysCount, apiError, sections };
-}
-
 // Transforme une date SNCF "20260708T173000" en objet Date.
 function parseSncfDate(s) {
   if (!s) return null;
@@ -149,18 +116,26 @@ async function getTrains(dir, key, opts = {}) {
   const maintenant = new Date();
 
   for (const j of journeys) {
-    // Dans un trajet, on cherche la section "train" (public_transport).
-    const section = (j.sections || []).find(s => s.type === "public_transport");
-    if (!section) continue;
+    // On ne garde que les trajets DIRECTS : une seule section "train"
+    // (public_transport). Les trajets avec correspondance en ont plusieurs
+    // (ex. passage par Tours ou Le Mans) — ce ne sont pas des directs
+    // Angers<->Paris réservables tels quels.
+    const pts = (j.sections || []).filter(s => s.type === "public_transport");
+    if (pts.length !== 1) continue;
+    const section = pts[0];
 
     const info = section.display_informations || {};
 
-    // --- FILTRE : on ne surveille QUE les TGV INOUI ---
-    // Sur cette ligne, la SNCF nomme les autres trains "OUIGO", "Aléop" et
-    // "Rémi" (TER régionaux), "Intercités" ou "Transilien". Seul "TGV INOUI"
-    // contient "INOUI", ce qui en fait un critère de tri fiable et sans risque.
-    const commercial = (info.commercial_mode || "").toUpperCase();
-    if (!commercial.includes("INOUI")) continue;
+    // --- FILTRE : on ne surveille QUE les TGV INOUI Angers<->Paris ---
+    // Depuis la migration NeTEx (24/11/2026), "commercial_mode" est devenu
+    // générique ("Train") et ne distingue plus les marques. En revanche le
+    // champ "network" identifie l'axe commercial : les TGV INOUI Angers<->Paris
+    // sont sur le réseau "Atlantique". Les OUIGO ("OUIGO"), TER ("TER Pays de
+    // la Loire" / "TER Centre - Val de Loire"), Intercités ("Lignes
+    // d'aménagement du territoire") et RER/métro ("RATP") ont un network
+    // distinct. On ne garde donc que "Atlantique". Le numéro de train, lui,
+    // est désormais dans "trip_short_name" (headsign est devenu la destination).
+    if ((info.network || "") !== "Atlantique") continue;
 
     // --- HEURES DE DÉPART (prévue = base, réelle = amended/real) ---
     const baseDep = section.base_departure_date_time || j.departure_date_time;
@@ -218,9 +193,11 @@ async function getTrains(dir, key, opts = {}) {
     const cause = extraireCause(j, section, disruptionsById);
 
     trains.push({
-      trainNo: info.headsign || info.trip_short_name || "—",
-      // type de train tel que nommé par la SNCF (ex. "TGV INOUI", "OUIGO", "TER")
-      commercialMode: info.commercial_mode || null,
+      // Numéro de train : depuis la migration NeTEx, il est dans
+      // trip_short_name (headsign est devenu la destination).
+      trainNo: info.trip_short_name || info.headsign || "—",
+      // réseau commercial (ex. "Atlantique") — info indicative
+      commercialMode: info.network || info.commercial_mode || null,
       physicalMode: info.physical_mode || null,
       // départ
       baseTime: baseDep,
@@ -239,7 +216,7 @@ async function getTrains(dir, key, opts = {}) {
       // le retard qui compte pour la G30 = retard à l'arrivée (ou départ en repli)
       delayG30: (delayArr === null) ? Math.max(0, delayDep || 0) : Math.max(0, delayArr),
       cancelled,
-      uid: `${dir}:${info.headsign || info.trip_short_name || "x"}:${(baseDep || "").slice(0,8)}`,
+      uid: `${dir}:${info.trip_short_name || info.headsign || "x"}:${(baseDep || "").slice(0,8)}`,
     });
   }
 
@@ -320,4 +297,4 @@ function nettoyer(txt) {
   return t;
 }
 
-module.exports = { getTrains, parseSncfDate, getTrainsDebug };
+module.exports = { getTrains, parseSncfDate };

@@ -132,14 +132,28 @@ Calculé dans `_sncf.js` :
 - `en_route` — parti, pas encore arrivé
 - `arrive` — arrivé (heure d'arrivée réelle passée)
 
+### Gares : résolution dynamique des identifiants (dans `_sncf.js`)
+Les identifiants de gares ne sont **plus codés en dur**. La SNCF a migré son
+référentiel vers **NeTEx/SIRI le 24/11/2026** : les anciens codes
+(`stop_area:SNCF:87484006`…) ont cessé d'être reconnus → erreurs **404**, plus
+aucune donnée, cron désactivé. Désormais `resoudreGare` **retrouve l'identifiant
+de chaque gare par son nom** (« Angers Saint-Laud », « Paris Montparnasse ») via
+l'endpoint `places` (résultat mis en cache ; anciens codes en dernier recours).
+Le nouveau format d'identifiant ressemble à `stop_area:SNC:FR::LMU:<uuid>:`.
+
 ### Filtre TGV INOUI (dans `_sncf.js`)
-`getTrains` ne renvoie **que les TGV INOUI** : on écarte OUIGO, les TER (nommés
-régionalement **Aléop** en Pays de la Loire, **Rémi** en Centre-Val de Loire),
-Intercités et Transilien. Critère : `commercial_mode` contient « INOUI » (seul
-le TGV INOUI le contient). Comme ce filtre retire des trains, `getTrains`
-sur-échantillonne (`apiCount`) puis ramène la liste à `count`. Ce filtre
-s'applique partout (tableau de bord, alertes, resynchronisation G30), ce qui est
-cohérent : la prime G30 ne concerne que les TGV INOUI.
+`getTrains` ne renvoie **que les TGV INOUI directs Angers↔Paris**. Depuis la
+migration NeTEx, `commercial_mode` est devenu générique (« Train ») et ne
+distingue plus les marques ; le **numéro de train** est passé de `headsign`
+(devenu la destination) à **`trip_short_name`**. Nouveau critère de filtrage :
+- le trajet est **direct** (une seule section `public_transport`, `pts.length===1`) ;
+- le réseau est **`network === "Atlantique"`** (les TGV INOUI Angers↔Paris en
+  sont ; OUIGO = « OUIGO », TER = « TER Pays de la Loire / Centre - Val de
+  Loire », Intercités = « Lignes d'aménagement du territoire », métro = « RATP »).
+
+Comme ce filtre retire des trains, `getTrains` sur-échantillonne (`apiCount`)
+puis ramène la liste à `count`. Il s'applique partout (tableau de bord, alertes,
+resynchronisation G30), cohérent car la prime G30 ne concerne que les TGV INOUI.
 
 ### Les différents retards (tous en minutes, dans `_sncf.js`)
 - `delayDep` — retard au départ → **utilisé par les alertes email**

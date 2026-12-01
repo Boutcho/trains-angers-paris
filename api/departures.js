@@ -5,7 +5,7 @@
 //    ?count=40           (nombre de trains, défaut 20)
 //    ?full=1             (inclure les trains déjà partis aujourd'hui)
 // ============================================================
-const { getTrains, getTrainsDebug } = require("./_sncf");
+const { getTrains } = require("./_sncf");
 
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -20,10 +20,6 @@ module.exports = async function handler(req, res) {
   const sinceMidnight = req.query.full === "1";
 
   try {
-    if (req.query.debug === "1") {
-      res.status(200).json(await getTrainsDebug(dir, KEY));
-      return;
-    }
     const trains = await getTrains(dir, KEY, { count, sinceMidnight });
     const lateCount = trains.filter(t => t.delayPertinent > 0 || t.cancelled).length;
     res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=30");
