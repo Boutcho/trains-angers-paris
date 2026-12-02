@@ -160,6 +160,8 @@
       </div>
     </div>
 
+    <div id="rtNotice"></div>
+
     <div class="board">
       <div class="board-head">
         <div>Réservable</div>
@@ -261,6 +263,9 @@ let showPast = false;
 let onlyLate = true;          // filtre "Retards seulement" actif par défaut
 let refreshTimer = null;
 const cache = { "angers-paris": [], "paris-angers": [] };
+// Disponibilité du temps réel par sens : true (actif), false (flux injoignable
+// alors qu'un train était proche), null (aucun train proche à enrichir).
+const tempsReelState = { "angers-paris": null, "paris-angers": null };
 let savedIds = new Set();      // ids de trajets déjà réservés (pour cocher les boutons)
 let currentMonth = new Date().toISOString().slice(0,7);
 let lastRefresh = new Date();   // instant du dernier rafraîchissement (pour "Réservable")
@@ -307,6 +312,7 @@ async function loadAll() {
       if (!res.ok) return;
       const data = await res.json();
       cache[dir] = data.trains || [];
+      tempsReelState[dir] = (data.tempsReelDispo === undefined) ? null : data.tempsReelDispo;
       updateBadge(dir, data.lateCount || 0);
       ok = true;
     } catch(e) {}
@@ -336,7 +342,30 @@ function estEnRetard(t) {
   return t.cancelled || (t.delayPertinent || 0) > 0;
 }
 
+// Bandeau indiquant l'état du temps réel SNCF pour le sens affiché.
+function renderRtNotice() {
+  const el = document.getElementById("rtNotice");
+  if (!el) return;
+  const st = tempsReelState[currentDir];
+  if (st === false) {
+    el.innerHTML = '<div style="background:#fff3cd;border:1px solid #ffe69c;'
+      + 'color:#8a6d3b;padding:9px 12px;border-radius:8px;margin-bottom:8px;'
+      + 'font-size:13.5px;">⚠️ Temps réel SNCF momentanément indisponible — '
+      + 'horaires <strong>théoriques</strong> affichés. Les retards ne sont pas '
+      + 'garantis pour le moment.</div>';
+  } else if (st === true) {
+    el.innerHTML = '<div style="color:#2c7a3f;font-size:12.5px;margin-bottom:8px;'
+      + 'display:flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;'
+      + 'border-radius:50%;background:#2c7a3f;display:inline-block;"></span>'
+      + 'Temps réel actif pour les trains de l\'heure qui vient '
+      + '(les trains plus lointains restent à l\'horaire théorique).</div>';
+  } else {
+    el.innerHTML = '';
+  }
+}
+
 function renderLive() {
+  renderRtNotice();
   const rows = document.getElementById("rows");
   let list = cache[currentDir] || [];
   if (!list.length) { rows.innerHTML = '<div class="loading">Chargement des départs…</div>'; return; }
