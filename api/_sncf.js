@@ -357,4 +357,48 @@ async function getRawDiag(dir, key, opts = {}) {
   };
 }
 
-module.exports = { getTrains, parseSncfDate, getRawDiag };
+// DIAGNOSTIC TEMPORAIRE : sonde le "tableau des départs" d'une gare en temps
+// réel, pour voir si CET endpoint porte le temps réel même quand /journeys ne
+// le porte pas.
+async function getBoardDiag(dir, key, opts = {}) {
+  const gare = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
+
+  let datetimeParam = "";
+  if (opts.sinceMidnight) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const mo = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    datetimeParam = `&datetime=${y}${mo}${d}T000000`;
+  }
+
+  const url = `https://api.sncf.com/v1/coverage/sncf/stop_areas/${encodeURIComponent(gare)}/departures`
+            + `?data_freshness=realtime&count=20${datetimeParam}`;
+
+  const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
+  const data = await res.json().catch(() => ({}));
+
+  const departs = (data.departures || []).map(dp => {
+    const sdt = dp.stop_date_time || {};
+    const info = dp.display_informations || {};
+    return {
+      trip_short_name: info.trip_short_name,
+      headsign: info.headsign,
+      network: info.network,
+      direction: info.direction,
+      sdt_data_freshness: sdt.data_freshness,
+      base_dep: sdt.base_departure_date_time,
+      real_dep: sdt.departure_date_time,
+    };
+  });
+
+  return {
+    status: res.status,
+    gare,
+    nbDepartures: departs.length,
+    nbDisruptionsGlobal: (data.disruptions || []).length,
+    departs,
+  };
+}
+
+module.exports = { getTrains, parseSncfDate, getRawDiag, getBoardDiag };

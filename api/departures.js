@@ -5,7 +5,7 @@
 //    ?count=40           (nombre de trains, défaut 20)
 //    ?full=1             (inclure les trains déjà partis aujourd'hui)
 // ============================================================
-const { getTrains, getRawDiag } = require("./_sncf");
+const { getTrains, getRawDiag, getBoardDiag } = require("./_sncf");
 
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -23,6 +23,16 @@ module.exports = async function handler(req, res) {
   if (req.query.debug === "raw") {
     try {
       const diag = await getRawDiag(dir, KEY, { sinceMidnight });
+      res.status(200).json(diag);
+    } catch (e) {
+      res.status(e.status || 502).json({ error: String(e && e.message || e) });
+    }
+    return;
+  }
+  // DIAGNOSTIC TEMPORAIRE (à retirer) : ?debug=board = tableau des départs gare.
+  if (req.query.debug === "board") {
+    try {
+      const diag = await getBoardDiag(dir, KEY, { sinceMidnight });
       res.status(200).json(diag);
     } catch (e) {
       res.status(e.status || 502).json({ error: String(e && e.message || e) });
