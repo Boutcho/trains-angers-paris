@@ -165,6 +165,30 @@ async function lireConfig() {
   try { return normaliserConfig(JSON.parse(raw)); } catch { return normaliserConfig(null); }
 }
 
+// ============================================================
+//  CACHE GÉNÉRIQUE (clé -> texte, avec expiration)
+// ------------------------------------------------------------
+//  Sert à mettre en cache des choses coûteuses à recalculer, par
+//  ex. le flux temps réel SNCF (14 Mo) qu'on ne veut pas
+//  retélécharger à chaque visite. Expire tout seul après ttlSec.
+// ============================================================
+async function cacheLire(cle) {
+  if (!upstashConfigure()) {
+    const e = memoireLocale["cache:" + cle];
+    if (!e || (e.exp && e.exp < Date.now())) return null;
+    return e.val;
+  }
+  return await redis(["GET", cle]);
+}
+
+async function cacheEcrire(cle, valeur, ttlSec) {
+  if (!upstashConfigure()) {
+    memoireLocale["cache:" + cle] = { val: valeur, exp: Date.now() + ttlSec * 1000 };
+    return;
+  }
+  await redis(["SET", cle, valeur, "EX", String(ttlSec)]);
+}
+
 async function ecrireConfig(config) {
   const propre = normaliserConfig(config);
   if (!upstashConfigure()) {
@@ -180,4 +204,5 @@ module.exports = {
   rafraichirRetardSncf, retardRetenu, upstashConfigure,
   ecrireMoisPublic: ecrireMois,
   lireConfig, ecrireConfig,
+  cacheLire, cacheEcrire,
 };

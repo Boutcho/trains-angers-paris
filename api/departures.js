@@ -5,7 +5,7 @@
 //    ?count=40           (nombre de trains, défaut 20)
 //    ?full=1             (inclure les trains déjà partis aujourd'hui)
 // ============================================================
-const { getTrains, getRawDiag, getBoardDiag } = require("./_sncf");
+const { getTrains } = require("./_sncf");
 
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -19,32 +19,13 @@ module.exports = async function handler(req, res) {
   const count = Math.min(Math.max(parseInt(req.query.count) || 20, 1), 50);
   const sinceMidnight = req.query.full === "1";
 
-  // DIAGNOSTIC TEMPORAIRE (à retirer) : ?debug=raw dump les champs bruts SNCF.
-  if (req.query.debug === "raw") {
-    try {
-      const diag = await getRawDiag(dir, KEY, { sinceMidnight });
-      res.status(200).json(diag);
-    } catch (e) {
-      res.status(e.status || 502).json({ error: String(e && e.message || e) });
-    }
-    return;
-  }
-  // DIAGNOSTIC TEMPORAIRE (à retirer) : ?debug=board = tableau des départs gare.
-  if (req.query.debug === "board") {
-    try {
-      const diag = await getBoardDiag(dir, KEY, { sinceMidnight });
-      res.status(200).json(diag);
-    } catch (e) {
-      res.status(e.status || 502).json({ error: String(e && e.message || e) });
-    }
-    return;
-  }
-
   try {
     const trains = await getTrains(dir, KEY, { count, sinceMidnight });
     const lateCount = trains.filter(t => t.delayPertinent > 0 || t.cancelled).length;
     res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=30");
-    res.status(200).json({ trains, lateCount });
+    // tempsReelDispo : true/false si on a tenté le temps réel (train proche),
+    // null si aucun train n'était dans la fenêtre (rien à enrichir).
+    res.status(200).json({ trains, lateCount, tempsReelDispo: trains.tempsReelDispo });
   } catch (e) {
     const status = e.status || 502;
     res.status(status).json({ error: `La SNCF a répondu ${status}.` });

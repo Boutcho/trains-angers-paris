@@ -17,6 +17,11 @@
 // Pour ne plus dépendre d'un code figé, on RÉSOUT l'identifiant de chaque gare
 // par son nom, via l'endpoint "places" de la SNCF, et on met le résultat en
 // cache. Les anciens codes restent en dernier recours si la recherche échoue.
+// Source TEMPS RÉEL (retards) : flux SIRI open data. Depuis la migration
+// NeTEx/SIRI, api.sncf.com ne fournit plus que l'horaire théorique ; on va
+// donc chercher le retard dans ce flux et on l'applique par-dessus.
+const { chargerSiri } = require("./_siri");
+
 const GARE_REQUETE = {
   angers: "Angers Saint-Laud",
   paris:  "Paris Montparnasse",
@@ -216,12 +221,110 @@ async function getTrains(dir, key, opts = {}) {
       // le retard qui compte pour la G30 = retard à l'arrivée (ou départ en repli)
       delayG30: (delayArr === null) ? Math.max(0, delayDep || 0) : Math.max(0, delayArr),
       cancelled,
+      // true une fois le retard temps réel appliqué (voir enrichissement ci-dessous)
+      tempsReel: false,
       uid: `${dir}:${info.trip_short_name || info.headsign || "x"}:${(baseDep || "").slice(0,8)}`,
     });
   }
 
+  // --- ENRICHISSEMENT TEMPS RÉEL (flux SIRI open data) ---
+  // api.sncf.com ne donne plus que le théorique : on va chercher le retard
+  // dans le flux SIRI, mais seulement s'il existe au moins un train dans la
+  // fenêtre temps réel (~1 h), car ce flux ne couvre que les trains proches.
+  const nowP = nowParisMs();
+  const besoinTempsReel = trains.some(t => {
+    const dep = sncfToMs(t.baseTime);
+    const arr = sncfToMs(t.baseArrTime);
+    return dep <= nowP + 70 * 60000 && arr >= nowP - 10 * 60000;
+  });
+  // Indique à l'appelant si le temps réel était disponible (pour un éventuel
+  // bandeau). null = non pertinent (aucun train proche à enrichir).
+  let tempsReelDispo = null;
+  if (besoinTempsReel) {
+    let siri = null;
+    try { siri = await chargerSiri(); } catch (_) { siri = null; }
+    tempsReelDispo = (siri !== null);
+    if (siri) {
+      for (const t of trains) {
+        const e = siri[`${dir}:${t.trainNo}`];
+        if (e) appliquerTempsReel(t, e);
+      }
+    }
+  }
+
   // On ramène la liste au nombre demandé (après le sur-échantillonnage).
-  return trains.slice(0, count);
+  // On expose l'état du temps réel comme propriété de la liste (sans changer
+  // son type : ça reste un tableau utilisable tel quel par les appelants).
+  const resultat = trains.slice(0, count);
+  resultat.tempsReelDispo = tempsReelDispo;
+  return resultat;
+}
+
+// Applique un retard temps réel (issu du flux SIRI) à un train déjà construit
+// sur l'horaire théorique, puis RECALCULE les champs dérivés exactement comme
+// le fait getTrains — sans toucher au barème G30 (api/_points.js).
+function appliquerTempsReel(t, e) {
+  const baseDep = t.baseTime;
+  const baseArr = t.baseArrTime;
+  const realDep = e.realDep || (e.delayDep != null ? decalerSncf(baseDep, e.delayDep) : baseDep);
+  const realArr = e.realArr || (e.delayArr != null ? decalerSncf(baseArr, e.delayArr) : baseArr);
+
+  const delayDep = diffMinutes(baseDep, realDep);
+  const delayArr = diffMinutes(baseArr, realArr);
+
+  const maintenant = new Date();
+  const arrEffective = parseSncfDate(realArr);
+  const depEffective = parseSncfDate(realDep);
+
+  let etat;
+  if (arrEffective && arrEffective <= maintenant) etat = "arrive";
+  else if (depEffective && depEffective <= maintenant) etat = "en_route";
+  else etat = "a_venir";
+
+  let delayPertinent, natureRetard;
+  if (etat === "a_venir") { delayPertinent = delayDep; natureRetard = "depart"; }
+  else if (etat === "en_route") { delayPertinent = (delayArr !== null) ? delayArr : delayDep; natureRetard = "en_route"; }
+  else { delayPertinent = (delayArr !== null) ? delayArr : delayDep; natureRetard = "arrivee"; }
+
+  t.realTime = realDep;
+  t.realArrTime = realArr;
+  t.delayDep = Math.max(0, delayDep || 0);
+  t.delayArr = (delayArr === null) ? null : Math.max(0, delayArr);
+  t.etat = etat;
+  t.natureRetard = natureRetard;
+  t.delayPertinent = Math.max(0, delayPertinent || 0);
+  t.delayG30 = (delayArr === null) ? Math.max(0, delayDep || 0) : Math.max(0, delayArr);
+  t.tempsReel = true;
+}
+
+// Instant "maintenant" exprimé en heure murale de Paris (ms), pour comparer
+// sans piège de fuseau avec les horaires SNCF (qui sont en heure de Paris).
+function nowParisMs() {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Paris", hour12: false,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }).formatToParts(new Date()).map(x => [x.type, x.value])
+  );
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+}
+
+// "20261202T134400" -> ms (heure murale traitée en UTC : neutre au fuseau).
+function sncfToMs(s) {
+  if (!s) return NaN;
+  return Date.UTC(+s.slice(0,4), +s.slice(4,6)-1, +s.slice(6,8),
+                  +s.slice(9,11), +s.slice(11,13), +s.slice(13,15) || 0);
+}
+
+// Décale un horaire SNCF de N minutes (arithmétique sur l'heure murale).
+function decalerSncf(s, deltaMin) {
+  if (!s) return s;
+  const t = sncfToMs(s) + (Number(deltaMin) || 0) * 60000;
+  const d = new Date(t);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth()+1)}${p(d.getUTCDate())}`
+       + `T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 }
 
 // Différence en minutes entre deux dates SNCF. null si l'une manque.
@@ -297,108 +400,4 @@ function nettoyer(txt) {
   return t;
 }
 
-// ============================================================
-//  DIAGNOSTIC TEMPORAIRE (à retirer après analyse) — lecture seule.
-//  Dump des champs bruts SNCF pour comprendre pourquoi les retards
-//  temps réel n'apparaissent pas depuis la migration NeTEx/SIRI.
-// ============================================================
-async function getRawDiag(dir, key, opts = {}) {
-  const from = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
-  const to   = await resoudreGare(dir === "paris-angers" ? "angers" : "paris", key);
-
-  let datetimeParam = "";
-  if (opts.sinceMidnight) {
-    const now = new Date();
-    const y = now.getFullYear();
-    const mo = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    datetimeParam = `&datetime=${y}${mo}${d}T000000`;
-  }
-
-  const url = `https://api.sncf.com/v1/coverage/sncf/journeys`
-            + `?from=${from}&to=${to}`
-            + `&datetime_represents=departure${datetimeParam}`
-            + `&count=30&data_freshness=realtime`;
-
-  const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
-  const data = await res.json().catch(() => ({}));
-
-  const journeys = (data.journeys || []).map(j => {
-    const pts = (j.sections || []).filter(s => s.type === "public_transport");
-    const section = pts[0] || {};
-    const info = section.display_informations || {};
-    return {
-      nbSectionsTrain: pts.length,
-      network: info.network,
-      trip_short_name: info.trip_short_name,
-      headsign: info.headsign,
-      j_status: j.status,
-      info_status: info.status,
-      j_data_freshness: j.data_freshness,
-      sec_data_freshness: section.data_freshness,
-      base_dep: section.base_departure_date_time,
-      real_dep: section.departure_date_time,
-      base_arr: section.base_arrival_date_time,
-      real_arr: section.arrival_date_time,
-      nbDisruptionsLiees: (section.links || []).filter(l => l.type === "disruption").length,
-      stopDT: (section.stop_date_times || []).map(st => ({
-        base_arr: st.base_arrival_date_time, arr: st.arrival_date_time,
-        base_dep: st.base_departure_date_time, dep: st.departure_date_time,
-      })),
-    };
-  });
-
-  return {
-    status: res.status,
-    from, to,
-    nbJourneys: journeys.length,
-    nbDisruptionsGlobal: (data.disruptions || []).length,
-    journeys,
-  };
-}
-
-// DIAGNOSTIC TEMPORAIRE : sonde le "tableau des départs" d'une gare en temps
-// réel, pour voir si CET endpoint porte le temps réel même quand /journeys ne
-// le porte pas.
-async function getBoardDiag(dir, key, opts = {}) {
-  const gare = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
-
-  let datetimeParam = "";
-  if (opts.sinceMidnight) {
-    const now = new Date();
-    const y = now.getFullYear();
-    const mo = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    datetimeParam = `&datetime=${y}${mo}${d}T000000`;
-  }
-
-  const url = `https://api.sncf.com/v1/coverage/sncf/stop_areas/${encodeURIComponent(gare)}/departures`
-            + `?data_freshness=realtime&count=20${datetimeParam}`;
-
-  const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
-  const data = await res.json().catch(() => ({}));
-
-  const departs = (data.departures || []).map(dp => {
-    const sdt = dp.stop_date_time || {};
-    const info = dp.display_informations || {};
-    return {
-      trip_short_name: info.trip_short_name,
-      headsign: info.headsign,
-      network: info.network,
-      direction: info.direction,
-      sdt_data_freshness: sdt.data_freshness,
-      base_dep: sdt.base_departure_date_time,
-      real_dep: sdt.departure_date_time,
-    };
-  });
-
-  return {
-    status: res.status,
-    gare,
-    nbDepartures: departs.length,
-    nbDisruptionsGlobal: (data.disruptions || []).length,
-    departs,
-  };
-}
-
-module.exports = { getTrains, parseSncfDate, getRawDiag, getBoardDiag };
+module.exports = { getTrains, parseSncfDate };
