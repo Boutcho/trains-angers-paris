@@ -162,6 +162,44 @@ resynchronisation G30), cohérent car la prime G30 ne concerne que les TGV INOUI
 - `delayPertinent` — valeur affichée dans la colonne « Retard » de l'interface,
   qui dépend de l'état : au départ si à venir, d'arrivée sinon
 
+### Source du temps réel : flux SIRI open data (dans `_siri.js`)
+**Depuis la migration NeTEx/SIRI (fin novembre 2026), `api.sncf.com` ne renvoie
+plus que l'horaire THÉORIQUE** (chaque section revient marquée
+`data_freshness: base_schedule`, y compris pour un train partant dans 3 min —
+vérifié sur tout le tableau des départs). Les retards ne sont donc **plus
+disponibles sur cette API**. On conserve `api.sncf.com` (journeys) pour la
+**liste des trains** et le filtre TGV INOUI, mais on va chercher le **retard**
+dans le **flux SIRI ET Lite open data** du Point d'Accès National (gratuit,
+**sans compte ni clé**) :
+`https://proxy.transport.data.gouv.fr/resource/sncf-siri-lite-estimated-timetable`
+
+Fonctionnement de `_siri.js` :
+- un **seul fichier XML national (~14 Mo)**, rafraîchi **toutes les 2 min**, qui
+  ne couvre que les trains circulant dans les **~60 min à venir** (pas de requête
+  par gare : on télécharge tout et on filtre). Lu avec `fetch` natif + regex,
+  **sans librairie** (pas de parseur XML) ;
+- on repère chaque `EstimatedVehicleJourney` touchant **Angers (`87484006`)** ET
+  **Paris-Montparnasse (`87391003`)** (codes UIC), on lit le **numéro de train**
+  dans `<TrainNumberRef>`, et le retard = `ExpectedArrivalTime − AimedArrivalTime`
+  (fonctionne aussi pour un arrêt déjà passé : `RecordedCall` porte l'heure
+  réalisée dans `Expected…`) ;
+- résultat mis en **cache ~100 s dans Redis** (clé `siri:map:v1`) + mémoire RAM,
+  pour ne pas retélécharger 14 Mo à chaque visite.
+
+`getTrains` (`_sncf.js`) applique ce temps réel **par-dessus** l'horaire
+théorique, mais **seulement** si (a) au moins un train est dans la fenêtre ~1 h
+(sinon on ne télécharge pas le flux) et (b) le **départ théorique correspond au
+bon jour à ±5 min** (un même numéro de train revient chaque jour : sans ce
+contrôle, le train de demain hériterait du temps réel d'aujourd'hui).
+
+**Limite à connaître (SNCF, pas l'app) :** un train plus lointain qu'une heure,
+ou arrivé depuis un moment, reste à l'horaire théorique (retard 0 affiché) car la
+SNCF ne publie son temps réel que dans cette fenêtre. Le champ `tempsReel` de
+chaque train (et `tempsReelDispo` au niveau de la réponse) indique si le temps
+réel a été appliqué. **Le barème G30 (`_points.js`) n'est pas concerné** par ce
+changement : il consomme `delayG30`, qui est désormais alimenté par le vrai
+retard d'arrivée SIRI.
+
 ### Carnet mensuel
 - Stocké par mois sous la clé Redis `trajets:AAAA-MM`
 - Un trajet est rangé selon **le mois de sa date de départ** (la bascule d'un
