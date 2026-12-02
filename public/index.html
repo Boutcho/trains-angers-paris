@@ -470,6 +470,9 @@ function buildLiveRow(t, now) {
     delaySncf: t.delayG30 || 0,
     etat: t.etat, cancelled: !!t.cancelled,
     cause: t.cause || null,
+    // true si ce retard vient du temps réel au moment de la réservation
+    // (évite de le marquer "non confirmé" plus tard s'il sort de la fenêtre).
+    retardReelVu: !!t.tempsReel,
   };
 
   return `<div class="row ${isPast?'past':''}">
@@ -606,8 +609,13 @@ function renderMonth(data) {
     const sncfTxt = t.cancelled ? "SUPPR." : `+${t.delaySncf||0}`;
     const manuelVal = (t.delayManuel !== null && t.delayManuel !== undefined) ? t.delayManuel : "";
     const causeHtml = t.cause ? `<div class="trip-cause"><i class="cause-ico">⚠</i> ${escapeHtml(t.cause)}</div>` : "";
+    // Retard figé sans confirmation du temps réel (flux coupé / train sorti de
+    // la fenêtre) ET non corrigé à la main : on invite à vérifier.
+    const nonConfirmeManuel = (t.delayManuel === null || t.delayManuel === undefined);
+    const aVerifier = (t.nonConfirme && nonConfirmeManuel)
+      ? ' · <span style="color:#b26a00;font-weight:600;">⚠ retard non confirmé, à vérifier</span>' : '';
     return `<div class="trip-row">
-      <div class="lbl">${sens}<div class="sub">${fmtDate(t.baseTime)} · ${fmt(t.baseTime)} · Train ${t.trainNo} ${counts?'· comptabilisé':'· non comptabilisé (≤15 min)'}</div>${causeHtml}</div>
+      <div class="lbl">${sens}<div class="sub">${fmtDate(t.baseTime)} · ${fmt(t.baseTime)} · Train ${t.trainNo} ${counts?'· comptabilisé':'· non comptabilisé (≤15 min)'}${aVerifier}</div>${causeHtml}</div>
       <div class="delay-badge ${badgeCls}">${sncfTxt}</div>
       <div><input class="fix" type="number" min="0" placeholder="${t.delaySncf||0}" value="${manuelVal}" data-id="${t.id}"></div>
       <button class="del" data-id="${t.id}" title="Retirer">×</button>

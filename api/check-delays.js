@@ -21,6 +21,7 @@
 
 const { getTrains } = require("./_sncf");
 const { lireConfig } = require("./_storage");
+const { resynchroniserMois, moisParisCourant } = require("./_suivi");
 
 // Mémoire courte : uid de train -> déjà alerté ?
 const alreadyAlerted = new Set();
@@ -72,6 +73,18 @@ module.exports = async function handler(req, res) {
     }
     res.status(200).json(result);
     return;
+  }
+
+  // --- CAPTURE G30 (fiabilité du compteur de points) ---
+  // À CHAQUE passage du cron, on met à jour et on fige le retard d'arrivée des
+  // trajets réservés du jour, pendant qu'ils sont encore dans la fenêtre temps
+  // réel. Indépendant des réglages d'alerte (pause / jours d'envoi) : le
+  // compteur de points doit rester juste même quand on n'envoie pas d'alerte.
+  // Un échec ici ne doit jamais empêcher la suite.
+  try {
+    await resynchroniserMois(moisParisCourant());
+  } catch (e) {
+    console.error("Capture G30 (resynchronisation) échouée :", e.message);
   }
 
   // --- Respect de la configuration : pause complète + jours d'envoi ---

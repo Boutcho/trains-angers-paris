@@ -118,7 +118,9 @@ async function getTrains(dir, key, opts = {}) {
     if (d.id) disruptionsById[d.id] = d;
   }
   const trains = [];
-  const maintenant = new Date();
+  // Instant courant en heure de Paris (les horaires SNCF sont en heure de
+  // Paris ; le serveur Vercel, lui, tourne en UTC — d'où ce recalage).
+  const nowP = nowParisMs();
 
   for (const j of journeys) {
     // On ne garde que les trajets DIRECTS : une seule section "train"
@@ -161,15 +163,14 @@ async function getTrains(dir, key, opts = {}) {
     const delayArr = diffMinutes(baseArr, realArr);
 
     // --- État du train : pas parti / en route / arrivé ---
-    // On privilégie l'info SNCF si elle existe, sinon on se base sur l'heure.
-    const arrEffective = parseSncfDate(realArr);
-    const depEffective = parseSncfDate(realDep);
-    const sectionState = (section.data_freshness || "").toLowerCase();
+    // Comparaison en heure de Paris (voir nowP) pour éviter tout décalage.
+    const arrMs = sncfToMs(realArr);
+    const depMs = sncfToMs(realDep);
 
     let etat;
-    if (arrEffective && arrEffective <= maintenant) {
+    if (!isNaN(arrMs) && arrMs <= nowP) {
       etat = "arrive";          // l'arrivée réelle est passée -> terminé
-    } else if (depEffective && depEffective <= maintenant) {
+    } else if (!isNaN(depMs) && depMs <= nowP) {
       etat = "en_route";        // parti mais pas encore arrivé
     } else {
       etat = "a_venir";         // pas encore parti
@@ -231,7 +232,6 @@ async function getTrains(dir, key, opts = {}) {
   // api.sncf.com ne donne plus que le théorique : on va chercher le retard
   // dans le flux SIRI, mais seulement s'il existe au moins un train dans la
   // fenêtre temps réel (~1 h), car ce flux ne couvre que les trains proches.
-  const nowP = nowParisMs();
   const besoinTempsReel = trains.some(t => {
     const dep = sncfToMs(t.baseTime);
     const arr = sncfToMs(t.baseArrTime);
@@ -278,13 +278,14 @@ function appliquerTempsReel(t, e) {
   const delayDep = diffMinutes(baseDep, realDep);
   const delayArr = diffMinutes(baseArr, realArr);
 
-  const maintenant = new Date();
-  const arrEffective = parseSncfDate(realArr);
-  const depEffective = parseSncfDate(realDep);
+  // Arrivée/départ évalués en heure de Paris (cohérent avec getTrains).
+  const nowP = nowParisMs();
+  const arrMs = sncfToMs(realArr);
+  const depMs = sncfToMs(realDep);
 
   let etat;
-  if (arrEffective && arrEffective <= maintenant) etat = "arrive";
-  else if (depEffective && depEffective <= maintenant) etat = "en_route";
+  if (!isNaN(arrMs) && arrMs <= nowP) etat = "arrive";
+  else if (!isNaN(depMs) && depMs <= nowP) etat = "en_route";
   else etat = "a_venir";
 
   let delayPertinent, natureRetard;
@@ -406,4 +407,4 @@ function nettoyer(txt) {
   return t;
 }
 
-module.exports = { getTrains, parseSncfDate };
+module.exports = { getTrains, parseSncfDate, nowParisMs, sncfToMs };
