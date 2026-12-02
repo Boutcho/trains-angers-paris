@@ -5,7 +5,7 @@
 //    ?count=40           (nombre de trains, défaut 20)
 //    ?full=1             (inclure les trains déjà partis aujourd'hui)
 // ============================================================
-const { getTrains } = require("./_sncf");
+const { getTrains, getRawDiag } = require("./_sncf");
 
 module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -18,6 +18,17 @@ module.exports = async function handler(req, res) {
   const dir = req.query.dir === "paris-angers" ? "paris-angers" : "angers-paris";
   const count = Math.min(Math.max(parseInt(req.query.count) || 20, 1), 50);
   const sinceMidnight = req.query.full === "1";
+
+  // DIAGNOSTIC TEMPORAIRE (à retirer) : ?debug=raw dump les champs bruts SNCF.
+  if (req.query.debug === "raw") {
+    try {
+      const diag = await getRawDiag(dir, KEY, { sinceMidnight });
+      res.status(200).json(diag);
+    } catch (e) {
+      res.status(e.status || 502).json({ error: String(e && e.message || e) });
+    }
+    return;
+  }
 
   try {
     const trains = await getTrains(dir, KEY, { count, sinceMidnight });

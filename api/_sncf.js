@@ -297,4 +297,64 @@ function nettoyer(txt) {
   return t;
 }
 
-module.exports = { getTrains, parseSncfDate };
+// ============================================================
+//  DIAGNOSTIC TEMPORAIRE (à retirer après analyse) — lecture seule.
+//  Dump des champs bruts SNCF pour comprendre pourquoi les retards
+//  temps réel n'apparaissent pas depuis la migration NeTEx/SIRI.
+// ============================================================
+async function getRawDiag(dir, key, opts = {}) {
+  const from = await resoudreGare(dir === "paris-angers" ? "paris" : "angers", key);
+  const to   = await resoudreGare(dir === "paris-angers" ? "angers" : "paris", key);
+
+  let datetimeParam = "";
+  if (opts.sinceMidnight) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const mo = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    datetimeParam = `&datetime=${y}${mo}${d}T000000`;
+  }
+
+  const url = `https://api.sncf.com/v1/coverage/sncf/journeys`
+            + `?from=${from}&to=${to}`
+            + `&datetime_represents=departure${datetimeParam}`
+            + `&count=30&data_freshness=realtime`;
+
+  const res = await fetch(url, { headers: { "Authorization": authHeader(key) } });
+  const data = await res.json().catch(() => ({}));
+
+  const journeys = (data.journeys || []).map(j => {
+    const pts = (j.sections || []).filter(s => s.type === "public_transport");
+    const section = pts[0] || {};
+    const info = section.display_informations || {};
+    return {
+      nbSectionsTrain: pts.length,
+      network: info.network,
+      trip_short_name: info.trip_short_name,
+      headsign: info.headsign,
+      j_status: j.status,
+      info_status: info.status,
+      j_data_freshness: j.data_freshness,
+      sec_data_freshness: section.data_freshness,
+      base_dep: section.base_departure_date_time,
+      real_dep: section.departure_date_time,
+      base_arr: section.base_arrival_date_time,
+      real_arr: section.arrival_date_time,
+      nbDisruptionsLiees: (section.links || []).filter(l => l.type === "disruption").length,
+      stopDT: (section.stop_date_times || []).map(st => ({
+        base_arr: st.base_arrival_date_time, arr: st.arrival_date_time,
+        base_dep: st.base_departure_date_time, dep: st.departure_date_time,
+      })),
+    };
+  });
+
+  return {
+    status: res.status,
+    from, to,
+    nbJourneys: journeys.length,
+    nbDisruptionsGlobal: (data.disruptions || []).length,
+    journeys,
+  };
+}
+
+module.exports = { getTrains, parseSncfDate, getRawDiag };
