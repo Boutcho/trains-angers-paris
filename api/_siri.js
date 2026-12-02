@@ -115,6 +115,9 @@ function analyser(xml) {
       delayArr: retardMin(arrCall.aimedArr, arrCall.expArr),
       realDep: isoVersSncf(depCall.expDep || depCall.aimedDep),
       realArr: isoVersSncf(arrCall.expArr || arrCall.aimedArr),
+      // horaire THÉORIQUE de départ (sert à vérifier qu'on associe bien le
+      // train du BON JOUR : un même numéro revient chaque jour).
+      aimedDep: isoVersSncf(depCall.aimedDep || depCall.aimedArr),
     };
   }
   return map;

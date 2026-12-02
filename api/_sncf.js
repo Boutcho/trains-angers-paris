@@ -247,7 +247,13 @@ async function getTrains(dir, key, opts = {}) {
     if (siri) {
       for (const t of trains) {
         const e = siri[`${dir}:${t.trainNo}`];
-        if (e) appliquerTempsReel(t, e);
+        // On n'applique le temps réel que si l'horaire théorique du flux SIRI
+        // correspond au MÊME train/jour (un même numéro revient chaque jour) :
+        // on exige que le départ théorique colle à ±5 min près.
+        if (e && e.aimedDep &&
+            Math.abs(sncfToMs(e.aimedDep) - sncfToMs(t.baseTime)) <= 5 * 60000) {
+          appliquerTempsReel(t, e);
+        }
       }
     }
   }
